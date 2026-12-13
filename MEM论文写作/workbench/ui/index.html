@@ -1,0 +1,382 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>深圳市充电站案例 · 南京大学MEM</title>
+<style>body{font:16px system-ui,sans-serif}[v-cloak]{display:none}</style>
+<link rel="stylesheet" href="workbench.css">
+<div id="app" v-cloak>
+<aside class="sidebar"><header class="brand"><img class="brand-logo" src="nju-crest.png" alt="南京大学校徽"><h1>深圳市充电站案例<span>实验工作台</span></h1></header>
+<p class="brand-subtitle">南京大学MEM·实验成果管理平台</p>
+<p v-if="batchId" class="sidebar-batch">当前批次<br><strong>{{batchLabel(batchId)}}</strong></p>
+<nav aria-label="工作台导航"><div v-for="group in navigation" :key="group.title" class="nav-group">
+<p>{{group.title}}</p><a v-for="[id, title] in group.items" :key="id" :href="'#'+id" :aria-current="view===id ? 'page' : null" @click.prevent="navigate(id)">{{title}}</a>
+</div></nav><footer class="sidebar-footer"><p>ShenzhenEV Workbench</p><p>Version 1.0 · 2026</p></footer></aside>
+<main id="workspace">
+<p v-if="error" class="error" role="alert">{{error}}</p>
+<section id="dashboard" v-show="view==='dashboard'" class="dashboard"><header class="page-heading"><span class="eyebrow">WORKBENCH HOME</span><h2>从数据到论文，按阶段推进</h2><p>登记数据、运行实验、分析入库结果，再决定是复现论文，还是将新实验纳入正式主稿。</p></header>
+<div class="task-grid">
+<article class="task-card"><span class="task-index">01</span><h3>准备数据</h3><p>导入新数据，先扫描缺失与异常，再用 Spark SQL 清洗，随后登记数据版本。</p><button type="button" @click="navigate('data-cleaning')">导入并清洗数据</button></article>
+<article class="task-card"><span class="task-index">02</span><h3>运行实验</h3><p>按训练、校准、预测、选址顺序提交；也可独立运行容量与空间基准。</p><button type="button" @click="navigate('workflow')">查看实验流程</button></article>
+<article class="task-card"><span class="task-index">03</span><h3>分析结果</h3><p>读取入库结果，生成分析报告，并保存可复用的分析模板。</p><button type="button" @click="navigate('reports')">进入结果分析</button></article>
+<article class="task-card task-card-accent"><span class="task-index">04</span><h3>交付论文</h3><p>复现完整论文，或将已验收的新实验结果生成预览并审核纳入。</p><button type="button" @click="navigate('thesis-figures')">打开论文与图表</button></article>
+</div>
+<div class="dashboard-panels"><article><h3>最近运行</h3><ul v-if="dashboardRuns.length" class="compact-list"><li v-for="run in dashboardRuns" :key="run.id"><button type="button" @click="openDetails(run.id)">{{runLabel(run)}}</button></li></ul><p v-else>暂无运行记录。</p><button type="button" @click="navigate('run-history')">查看全部运行</button></article>
+<article><h3>论文交付提示</h3><p>复现当前论文无需上传 CSV；新实验须先在运行详情归档，再生成预览并审核纳入。</p><button type="button" @click="navigate('thesis-figures')">选择交付方式</button></article></div></section>
+<section id="data-cleaning" v-show="view==='data-cleaning'"><header class="page-heading"><span class="eyebrow">DATA INTAKE</span><h2>数据导入与清洗</h2><p>先扫描缺失和异常，再用 Spark SQL 修复；原始数据不会被修改。</p></header>
+<label>数据类型 <select v-model="cleaning.mode" :disabled="cleaningLocked" @change="resetCleaning"><option value="hourly">分区小时数据</option><option value="capacity">站点 5 分钟容量数据</option></select></label>
+<div v-if="cleaning.mode==='hourly'" class="cleaning-grid">
+<article class="cleaning-card">
+<h3>1 · 选择数据来源</h3>
+<label>数据来源
+<select id="cleaning-source" v-model="cleaning.source" :disabled="cleaningLocked || cleaning.source===null" @change="resetCleaning">
+<option v-if="cleaning.source===null" :value="null">正在读取来源…</option>
+<option v-else-if="!cleaningSource && cleaning.source!=='new-upload'" :value="cleaning.source" disabled>原来源不可用，请重新选择</option>
+<optgroup v-if="cleaning.overview.sources.length" label="已有来源">
+<option v-for="item in cleaning.overview.sources" :key="item.key" :value="item.key">{{item.default ? '默认 · UrbanEV 数据目录' : item.label}}{{item.ready ? '' : ' · 不可用'}}</option>
+</optgroup>
+<option value="new-upload">上传新的 CSV 文件</option>
+</select></label>
+<template v-if="cleaningSource">
+<p v-if="!cleaningSource.ready" class="error">目录缺少小时需求或矩阵 CSV，请选择其他来源。</p>
+<details :key="cleaning.source" class="cleaning-source-details"><summary>查看目录路径</summary><p class="file-path">{{cleaningSource.path}}</p></details>
+</template>
+<form v-else-if="cleaning.source==='new-upload'" class="cleaning-source-form" @submit.prevent="uploadCleaningData($event.currentTarget)">
+<label>分区小时需求 · volume.csv <input name="volume" type="file" accept=".csv" required :disabled="cleaningLocked"></label>
+<label>邻接矩阵 · adj.csv <input name="adj" type="file" accept=".csv" required :disabled="cleaningLocked"></label>
+<label>距离矩阵 · distance.csv <input name="distance" type="file" accept=".csv" required :disabled="cleaningLocked"></label>
+<details class="cleaning-source-details"><summary>空间规划附表（可选）</summary>
+<label>分区信息 · zone-information.csv <input name="zoneInformation" type="file" accept=".csv" :disabled="cleaningLocked"></label>
+<label>站点信息 · station_information.csv <input name="stationInformation" type="file" accept=".csv" :disabled="cleaningLocked"></label>
+</details>
+<button :disabled="cleaningLocked">{{cleaning.uploadBusy ? '正在上传…' : '上传并选用'}}</button>
+</form>
+<p v-if="cleaning.sourceError" class="error" role="alert">{{cleaning.sourceError}}</p>
+</article>
+<article class="cleaning-card">
+<h3>2 · 扫描缺失与异常</h3>
+<p class="run-meta">只读检查文件、时间连续性、缺失值、非数值、负数与矩阵方阵性，不修改任何文件。</p>
+<button type="button" class="primary" :disabled="cleaningLocked || !cleaningCanScan" @click="startCleaning('scan')">{{cleaning.busy==='scan' ? '正在扫描…' : '扫描数据'}}</button>
+<template v-if="cleaning.scan?.report"><dl class="metric-list">
+<div><dt>小时行数</dt><dd>{{cleaning.scan.report.summary.rows}}</dd></div>
+<div><dt>分区数</dt><dd>{{cleaning.scan.report.summary.zones}}</dd></div>
+<div><dt>缺失单元格</dt><dd>{{cleaning.scan.report.summary.missing}}</dd></div>
+<div><dt>异常单元格</dt><dd>{{cleaning.scan.report.summary.invalid}}</dd></div>
+<div><dt>超阈值观测</dt><dd>{{cleaning.scan.report.summary.outliers ?? 0}}</dd></div>
+</dl>
+<ul v-if="cleaning.scan.report.errors.length" class="error"><li v-for="message in cleaning.scan.report.errors" :key="message">{{message}}</li></ul>
+<ul v-if="cleaning.scan.report.warnings?.length"><li v-for="message in cleaning.scan.report.warnings" :key="message">{{message}}</li></ul>
+<p v-if="cleaning.scan.report.clean_required" class="scope-note">扫描完成：发现需要修复的数据，请执行第 3 步的 Spark SQL 清洗。</p>
+<p v-else class="scope-note">扫描未发现需修复的单元格，可继续生成清洗快照。</p></template>
+</article>
+<article class="cleaning-card">
+<h3>3 · Spark SQL 清洗</h3>
+<p class="run-meta">Spark 环境 · <span v-if="cleaning.source===null">正在检查…</span><span v-else-if="cleaning.overview.scratch.ready">已就绪</span><span v-else-if="cleaning.overview.scratch.spark != null" class="error">{{cleaning.overview.scratch.spark ? '需要 Java 17 及以上' : '缺少 PySpark'}}</span><span v-else>状态未获取</span><template v-if="cleaning.overview.scratch.python"> · Python {{cleaning.overview.scratch.python}} · Java {{cleaning.overview.scratch.javaVersion || '—'}}</template></p>
+<p class="run-meta">短时缺失取相邻均值；否则取同分区同小时类型的中位数；稳健 z 分数超阈值时按分位截尾。清洗结果写入新目录。</p>
+<button type="button" class="primary" :disabled="cleaningLocked || !cleaningCanScan || !cleaning.scan?.id || !cleaning.overview.scratch.ready" @click="startCleaning('clean')">{{cleaning.busy==='clean' ? '正在清洗…' : '运行 Spark SQL 清洗'}}</button>
+<p v-if="cleaning.scan?.report && !cleaning.scan.report.clean_required" class="run-meta">即使无需修复，也要生成独立清洗快照后再登记。</p>
+<template v-if="cleaning.clean?.report"><dl class="metric-list">
+<div><dt>填补缺失</dt><dd>{{cleaning.clean.report.repair.missing_filled}}</dd></div>
+<div><dt>异常截尾</dt><dd>{{cleaning.clean.report.repair.outliers_clipped}}</dd></div>
+<div><dt>改动单元格</dt><dd>{{cleaning.clean.report.repair.changed_cells}}</dd></div>
+<div><dt>涉及分区</dt><dd>{{cleaning.clean.report.repair.changed_zones}}</dd></div>
+</dl>
+<p v-if="cleaning.clean.report.repair.outliers_flagged !== undefined" class="run-meta">扫描标记 {{cleaning.clean.report.repair.outliers_flagged}} 个超阈值观测；其中 {{cleaning.clean.report.repair.outliers_clipped}} 个被截尾，其余已落在分区分位区间内。</p>
+<details v-if="cleaning.clean.report.repair.top_zones.length" class="run-meta"><summary>改动最多的分区</summary><ul><li v-for="row in cleaning.clean.report.repair.top_zones.slice(0,6)" :key="row.zone">分区 {{row.zone}} · {{row.changed}} 处</li></ul></details>
+<div class="row-actions"><button type="button" @click="downloadCleaning('cleaning-report.json')">下载清洗报告</button><button type="button" @click="downloadCleaning('cleaning-changes.csv')">下载变更清单</button><button type="button" @click="downloadCleaning('volume.csv')">下载清洗后 volume.csv</button></div></template>
+</article>
+<article class="cleaning-card">
+<h3>4 · 登记为数据版本</h3>
+<p class="run-meta">所有数据版本都从这里登记。质量检查通过后，才能在新建实验中选择该版本。</p>
+<label>用途 <select v-model="cleaning.versionProfile"><option v-for="(name,key) in cleaningProfileNames" :key="key" :value="key">{{name}}</option></select></label>
+<p v-if="cleaning.versionProfile==='planning'" class="scope-note">空间规划用途还需要同目录下的 zone-information.csv 和 station_information.csv；缺少时质量检查会给出提示。</p>
+<label>版本名称 <input v-model.trim="cleaning.versionLabel" maxlength="100" placeholder="例如：深圳小时数据 · Spark 清洗 2026-12"></label>
+<button type="button" class="primary" :disabled="cleaningLocked || !cleaning.clean?.report || !cleaning.versionLabel" @click="registerCleanedVersion">{{cleaning.registerBusy ? '正在检查…' : '登记清洗结果为数据版本'}}</button>
+<p v-if="!cleaning.clean?.report" class="run-meta">先完成第 3 步，生成清洗快照。</p>
+<p v-if="cleaning.registerError" class="error" role="alert">{{cleaning.registerError}}</p>
+</article>
+</div>
+<article v-else class="cleaning-card">
+<h3>容量数据 · 清单检查与登记</h3>
+<p>检查站点表、充电桩表和 5 分钟时序文件的清单、表头与指纹；不使用小时需求的 Spark SQL 规则，也不复制原始时序文件。</p>
+<p v-if="cleaning.overview.capacitySource" class="file-path">默认目录：{{cleaning.overview.capacitySource}}</p>
+<form @submit.prevent="registerCleanedVersion">
+<label>其他本地目录（留空使用默认目录） <input v-model.trim="cleaning.capacityPath" :disabled="cleaningLocked" placeholder="例如 D:/data/20220901-20230228_station-raw"></label>
+<label>版本名称 <input v-model.trim="cleaning.versionLabel" :disabled="cleaningLocked" required maxlength="100"></label>
+<button :disabled="cleaningLocked || !cleaning.versionLabel">{{cleaning.registerBusy ? '正在检查…' : '检查并登记容量版本'}}</button>
+</form>
+<p v-if="cleaning.registerError" class="error" role="alert">{{cleaning.registerError}}</p>
+</article>
+<p v-if="cleaning.registered" class="scope-note">已登记 {{cleaning.registered.id.slice(0,8)}} · {{cleaning.registered.valid ? '质量检查通过' : '质量检查未通过，不可用于实验'}} · <a href="#data-versions" @click.prevent="inspectVersion(cleaning.registered.id, false, true)">查看质量报告</a><template v-if="cleaning.registered.valid"> · <a href="#new-run" @click.prevent="useVersion(cleaning.registered)">用于新实验</a></template></p>
+<p v-if="cleaning.error" class="error" role="alert">{{cleaning.error}}</p>
+<details v-if="cleaning.last?.id" class="details-links"><summary>最近一次处理的运行日志</summary><p class="file-path">{{cleaning.last.source}}</p><pre>{{cleaning.log}}</pre></details>
+<details v-if="cleaning.overview.records.length" class="details-meta"><summary>历史处理记录（{{cleaning.overview.records.length}}）</summary><ul><li v-for="row in cleaning.overview.records" :key="row.id">{{row.kind==='clean' ? '清洗' : '扫描'}} · {{dateLabel(row.createdAt)}} · {{row.status==='SUCCEEDED' ? '已完成' : '失败'}}{{row.label ? ' · ' + row.label : ''}}</li></ul></details>
+</section>
+<section id="data-versions" v-show="view==='data-versions'"><header class="page-heading"><span class="eyebrow">DATA QUALITY</span><h2>数据版本与质量检查</h2><p>查看已登记版本的质量报告；登记新版本请走数据导入与清洗流程。</p></header>
+<p v-if="!dataVersions.length && !versionError">暂无已登记的数据版本。</p>
+<p v-if="versionError" class="error" role="alert">{{versionError}}</p>
+<label v-if="dataVersions.length">查看历史质量报告 <select :value="qualityReport?.id||''" @change="inspectVersion($event.target.value)"><option value="" disabled>选择数据版本</option><option v-for="version in dataVersions" :key="version.id" :value="version.id">{{versionName(version)}} · {{version.valid ? '通过' : '未通过'}} · {{version.id.slice(0,8)}}</option></select></label>
+<template v-if="qualityReport"><h3>{{versionName(qualityReport)}} · {{qualityReport.quality.valid ? '通过' : '未通过'}}</h3>
+<p v-if="qualityReport.fingerprint" class="file-path">SHA-256 · {{qualityReport.fingerprint}}</p>
+<ul v-if="qualityReport.quality.errors.length" class="error"><li v-for="error in qualityReport.quality.errors" :key="error">{{error}}</li></ul>
+<ul v-if="qualityReport.quality.warnings?.length"><li v-for="warning in qualityReport.quality.warnings" :key="warning">{{warning}}</li></ul>
+<details :key="qualityReport.id"><summary>文件检查（{{qualityReport.quality.files.length}} 个）</summary><ul><li v-for="file in qualityReport.quality.files" :key="file.path"><code>{{file.path}}</code> · <span v-if="file.rows===null">已检查表头和非空</span><span v-else>{{file.rows}} 行 · {{file.columns}} 列 · 缺失 {{file.missing}} · 异常 {{file.invalid}}</span> <span v-if="file.start">· {{file.start}} 至 {{file.end}}</span></li></ul></details></template>
+</section>
+<section id="workflow" v-show="view==='workflow'"><header class="page-heading"><span class="eyebrow">EXPERIMENT PIPELINE</span><h2>实验流程</h2><p>点击配置按钮即可预填对应实验类型；上一环成功后，也可在运行详情用「下一步」自动带入上游。</p></header>
+<ol class="run-list workflow-list">
+<li v-for="(step,index) in workflowSteps" :key="step.kind"><div><strong>{{index + 1}}. {{step.title}}</strong><div class="run-meta">{{step.description}}</div></div><div class="row-actions"><button type="button" class="primary" :disabled="!tasks[step.kind]" @click="prepareTask(step.kind)">{{step.action}}</button></div></li>
+</ol>
+<h3>独立任务</h3><div class="standalone-grid"><article v-for="item in standaloneTasks" :key="item.kind"><div><strong>{{item.title}}</strong><p>{{item.description}}</p></div><button type="button" :disabled="!tasks[item.kind]" @click="prepareTask(item.kind)">配置任务</button></article></div>
+<div class="note-strip"><p><strong>独立任务</strong>　容量分析和空间基准可独立运行。</p><p><strong>进入论文</strong>　复现论文使用正式归档；新结果需先验收归档，再生成预览并审核纳入。</p></div></section>
+<section id="batches" v-show="view==='batches'"><header class="page-heading"><span class="eyebrow">RUN GROUPING</span><h2>实验批次</h2><p>选中的批次用于归集后续提交的实验和论文绘图任务，不会自动提交任务。</p></header>
+<form @submit.prevent="createBatch"><label>批次名称 <input v-model.trim="batchName" required maxlength="100"></label><button :disabled="batchBusy">创建并选用批次</button></form>
+<form @submit.prevent="loadBatches(1)"><label>批次名称筛选 <input v-model.trim="batchQuery" maxlength="100"></label><button>搜索批次</button></form>
+<label>当前批次 <select :value="batchId" @change="selectBatch($event.target.value)"><option value="">不指定批次</option><option v-if="batchId && !batches.some(batch=>batch.id===batchId)" :value="batchId">{{batchLabel(batchId)}}（当前选中）</option><option v-for="batch in batches" :key="batch.id" :value="batch.id">{{batch.label}} · {{batch.id.slice(0,8)}}</option></select></label>
+<div v-if="batchCatalog" role="group" aria-label="批次列表分页">
+<button type="button" :disabled="batchCatalog.page<=1" @click="loadBatches(batchCatalog.page-1)">上一页</button>
+<span>第 {{batchCatalog.page}} / {{pageCount(batchCatalog)}} 页 · {{batchCatalog.total}} 个批次</span>
+<button type="button" :disabled="batchCatalog.page>=pageCount(batchCatalog)" @click="loadBatches(batchCatalog.page+1)">下一页</button>
+</div>
+<p v-if="batchError" class="error" role="alert">{{batchError}}</p>
+<template v-if="batchInfo">
+<p v-if="batchInfo.counts.length">全批次状态 · <span v-for="row in batchInfo.counts" :key="row.status">{{statusLabel(row.status)}} {{row.total}} 项　</span></p>
+<label>批次内实验类别 <select v-model="batchRunKind" @change="loadBatch(1)"><option value="">全部类别</option><option v-for="type in historyKinds" :key="type" :value="type">{{kindLabel(type)}}</option></select></label>
+<label>批次内运行状态 <select v-model="batchRunStatus" @change="loadBatch(1)"><option value="">全部状态</option><option v-for="status in historyStatuses" :key="status" :value="status">{{statusLabel(status)}}</option></select></label>
+<label>批次内运行编号 <input :value="batchRunQuery" maxlength="100" @change="batchRunQuery=$event.target.value.trim();loadBatch(1)" placeholder="输入编号前几位"></label>
+<p v-if="!batchInfo.runs.items.length">没有符合筛选条件的运行。</p>
+<details v-else><summary>本页 {{batchInfo.runs.items.length}} 项运行</summary><ul><li v-for="run in batchInfo.runs.items" :key="run.id"><button type="button" @click="openDetails(run.id)">{{runLabel(run)}}</button></li></ul></details>
+<div role="group" aria-label="批次运行分页">
+<button type="button" :disabled="batchInfo.runs.page<=1" @click="loadBatch(batchInfo.runs.page-1)">上一页</button>
+<span>第 {{batchInfo.runs.page}} / {{pageCount(batchInfo.runs)}} 页 · {{batchInfo.runs.total}} 条匹配</span>
+<button type="button" :disabled="batchInfo.runs.page>=pageCount(batchInfo.runs)" @click="loadBatch(batchInfo.runs.page+1)">下一页</button>
+</div>
+</template></section>
+<section id="new-run" v-show="view==='new-run'"><header class="page-heading"><span class="eyebrow">NEW EXPERIMENT</span><h2>新建实验</h2><p>选择实验类型后按需填写参数；提交前请确认数据版本与上游运行。</p></header><p v-if="batchId">将提交到批次：{{batchLabel(batchId)}} · <a href="#batches" @click.prevent="navigate('batches')">更改</a></p><form class="experiment-grid" @submit.prevent="submit">
+<label>实验类型 <select v-model="kind" @change="defaults"><option v-for="(task,key) in tasks" :value="key">{{task.title}}</option></select></label>
+<p v-if="kind==='capacity'">按站点 5 分钟实测充电量估算单桩日吞吐量，不代表设备额定容量。低、中、高分位数须递增。</p>
+<p v-if="kind==='spatial'">用历史周构造规划需求，以最后一周独立评估。对比 TOPSIS、贪心和 NSGA-II；不考虑预算、配桩或共享容量。</p>
+<p v-if="supportsVersion && inheritedVersion">沿用上游数据版本 <button type="button" @click="inspectVersion(inheritedVersion, false, true)">{{inheritedVersion.slice(0,8)}} · 查看报告</button></p>
+<label v-else-if="supportsVersion">数据版本 <select id="run-data-version" v-model="visibleVersion" required><option value="" disabled>请选择通过检查的版本</option><option v-if="visibleVersion && !validVersions.some(version=>version.id===visibleVersion)" :value="visibleVersion">历史版本 · {{visibleVersion.slice(0,8)}}</option><option v-for="version in validVersions" :key="version.id" :value="version.id">{{versionName(version)}} · {{version.id.slice(0,8)}}</option></select> <a href="#data-versions">查询版本</a> · <a href="#data-cleaning">登记新版本</a></label>
+<label v-if="task?.parentKind">上游运行 <select v-model="parent" :required="task.parentRequired"><option value="">{{task.parentRequired ? '请选择完整训练' : '使用已归档的深圳输入'}}</option><option v-for="run in eligibleParents" :value="run.id">{{runLabel(run)}}</option></select></label>
+<fieldset v-if="kind==='siting'">
+<legend>单桩服务量来源</legend>
+<label>容量分析 <select v-model="capacityRun" @change="loadCapacity()"><option value="">手动输入服务量</option><option v-for="run in capacityRuns" :key="run.id" :value="run.id">{{runLabel(run)}}</option></select></label>
+<label v-if="capacityRun">吞吐量分位数 <select v-model.number="capacityPercentile" required><option value="">请选择</option><option v-for="(daily,p) in capacityOptions" :key="p" :value="Number(p)">P{{p}} · {{daily.toFixed(2)}} kWh/桩·日</option></select></label>
+<p v-if="capacityRun">选址使用报告原始精度乘以 7 天换算周服务量；单桩功率和其他约束不变。</p>
+<p class="scope-note">候选点由模型在分区质心附近生成，用地、规划与简化接入参数为模型输入。结果是规划情景下的方案比选，不代表已核定的建设选址。</p>
+</fieldset>
+<template v-for="(field,key) in task?.fields" :key="key"><label v-if="(key!=='dailyKwh' || !capacityRun) && (!['autoTrials','autoPeakTolerance'].includes(key) || values.autoTune===1) && (key!=='smoke' || values.autoTune!==1) && (!['ensembleFirst','ensembleSecond','ensembleThird'].includes(key) || values.ensembleMode===1)">{{choices[key]?.title || field.title}}
+<select v-if="choices[key]" v-model="values[key]"><option v-for="(label,index) in choices[key].options" :value="index">{{label}}</option></select>
+<input v-else type="number" required v-model.number="values[key]" :min="field.min" :max="field.max"></label></template>
+<p v-if="kind==='graph-gru' && values.autoTune===1">表单值作为基线。系统按验证集 MAE 自动试参，复评后只对最终配置计算测试集指标。</p>
+<button :disabled="busy || !task">提交运行</button></form></section>
+<section id="thesis-figures" v-show="view==='thesis-figures'"><header class="page-heading"><span class="eyebrow">RESEARCH OUTPUT</span><h2>论文与图表</h2><p>先选择目的，再查看对应输入和产物。三条入口彼此独立，不会互相替换论文数据。</p></header>
+<div class="segmented" role="tablist" aria-label="论文图表任务类型">
+<button type="button" role="tab" :aria-selected="thesisStage==='reproduce'" :class="{active:thesisStage==='reproduce'}" @click="thesisStage='reproduce'">复现当前论文</button>
+<button type="button" role="tab" :aria-selected="thesisStage==='deliver'" :class="{active:thesisStage==='deliver'}" @click="thesisStage='deliver'">纳入新实验结果</button>
+<button type="button" role="tab" :aria-selected="thesisStage==='redraw'" :class="{active:thesisStage==='redraw'}" @click="thesisStage='redraw'">重绘主案例图</button>
+</div>
+<div v-show="thesisStage==='reproduce'" class="stage-panel"><div class="stage-summary"><div><h3>编译当前正式主稿</h3><p>与一键编译共用同一份主稿和编译脚本。可下载完整论文 PDF、图表源文件包及来源清单。</p></div><button class="primary" type="button" :disabled="!!figureBusy" @click="submitFullThesis">{{figureBusy==='full' ? '正在提交…' : '生成完整论文和图表包'}}</button></div>
+<p v-if="figureErrors.full" class="error" role="alert">{{figureErrors.full}}</p>
+<details class="thesis-sources"><summary>查看主稿和实验归档位置</summary>
+<p v-if="thesisSourceError" class="error" role="alert">{{thesisSourceError}}</p>
+<dl v-else-if="thesisSources" class="source-paths"><template v-for="[key,title] in [['manuscript','正式主稿'],['mainCase','深圳主案例'],['directFusion','图-GRU 训练'],['phaseWma','WMA 校准'],['spatialBenchmark','空间基准'],['fullSystemArchive','全系统归档'],['baselineArchive','基线归档']]" :key="key"><dt>{{title}}</dt><dd><code>{{thesisSources[key]}}</code></dd></template></dl>
+<p v-else>正在读取路径配置…</p></details></div>
+<div v-show="thesisStage==='deliver'" class="stage-panel"><div class="stage-summary"><div><h3>把一次新实验纳入主稿</h3><p>在运行历史打开对应成功实验，先验收归档，再生成独立预览；核对来源、正文数值和结论后审核纳入。</p></div><button class="primary" type="button" @click="navigate('run-history')">前往运行历史</button></div>
+<div class="stage-steps"><article><span class="step-dot">1</span><strong>验收归档</strong><p>保存已有产物、参数和指纹</p></article><article><span class="step-dot">2</span><strong>生成预览</strong><p>从归档生成 PDF、LaTeX 包、来源清单和稿件影响清单</p></article><article><span class="step-dot">3</span><strong>审核纳入</strong><p>通过后更新对应主稿图表</p></article></div></div>
+<div v-show="thesisStage==='redraw'" class="stage-panel"><div class="stage-summary"><div><h3>用自备 CSV 重绘主案例图</h3><p>上传同一次主案例的 6 份 CSV，每份最大 16 MB。输出为 7 张单独的主案例图 PDF。</p></div><button class="primary" type="button" @click="navigate('main-case-csv')">上传 CSV</button></div>
+<div class="stage-steps"><article><span class="step-dot">1</span><strong>输入</strong><p>6 份主案例 CSV</p></article><article><span class="step-dot">2</span><strong>产物</strong><p>7 张单独图件 PDF</p></article><article><span class="step-dot">3</span><strong>边界</strong><p>不生成表格或完整论文</p></article></div></div></section>
+<section id="main-case-csv" v-show="view==='main-case-csv'"><header class="page-heading"><span class="eyebrow">CSV REDRAW</span><h2>用自备 CSV 重绘主案例图</h2><p><a href="#thesis-figures" @click.prevent="navigate('thesis-figures')">← 返回论文与图表</a></p></header>
+<p class="scope-note">本入口只重画 7 张主案例图，不生成论文表格或完整论文。</p>
+<p v-if="figureInputError" class="error" role="alert">{{figureInputError}}</p>
+<form v-if="figureInputs.length" class="experiment-grid csv-grid" @submit.prevent="submitFigures">
+<label v-for="input in figureInputs" :key="input.key">{{input.label}} <small>（{{input.path.split('/').at(-1)}}）</small>
+<input type="file" :name="input.key" accept=".csv" required :disabled="!!figureBusy"></label>
+<button type="submit" :disabled="!!figureBusy">{{figureBusy==='csv' ? '正在提交…' : '重绘 7 张主案例图'}}</button>
+</form><p v-else-if="!figureInputError" role="status">正在读取 CSV 文件清单…</p>
+<p v-if="figureErrors.csv" class="error" role="alert">{{figureErrors.csv}}</p></section>
+<section id="run-history" v-show="view==='run-history'"><header class="page-heading"><span class="eyebrow">RUN HISTORY</span><h2>运行历史</h2><p>按类别、状态、批次和编号筛选；打开详情可归档、生成论文预览或继续下一步。</p></header><div class="history-controls">
+<label>实验类别 <select v-model="historyKind" @change="changeHistoryKind"><option value="">全部类别</option><option v-for="type in historyKinds" :key="type" :value="type">{{kindLabel(type)}}</option></select></label>
+<label>运行状态 <select v-model="historyStatus" @change="changeHistoryKind"><option value="">全部状态</option><option v-for="status in historyStatuses" :key="status" :value="status">{{statusLabel(status)}}</option></select></label>
+<label>所属批次 <select v-model="historyBatch" @change="changeHistoryKind"><option value="">全部批次</option><option value="none">未分批</option><option v-if="batchId && batchId!==historyBatch && !batches.some(row=>row.id===batchId)" :value="batchId">当前批次 · {{batchLabel(batchId)}}</option><option v-if="historyBatch && historyBatch!=='none' && !batches.some(row=>row.id===historyBatch)" :value="historyBatch">{{batchLabel(historyBatch)}}</option><option v-for="batch in batches" :key="batch.id" :value="batch.id">{{batch.label}} · {{batch.id.slice(0,8)}}</option></select></label>
+<label>运行编号 <input :value="historyQuery" maxlength="100" @change="historyQuery=$event.target.value.trim();changeHistoryKind()" placeholder="输入编号前几位"></label>
+</div>
+<p v-if="historyError" class="error" role="alert">{{historyError}}</p>
+<template v-if="historyPage"><p v-if="!historyPage.total">没有符合筛选条件的运行。</p>
+<ul v-if="filteredRuns.length" class="run-list" aria-label="运行列表">
+<li v-for="run in filteredRuns" :key="run.id" :data-run-id="run.id" :class="{'recent-run':run.id===historyRunId}">
+<div><strong>{{runTitle(run)}}</strong> <span class="run-status" :data-status="run.status">{{statusLabel(run.status)}}</span>
+<div class="run-meta">{{dateLabel(run.created_at)}} · {{run.id.slice(0,8)}}</div></div>
+<div class="row-actions"><button type="button" @click="openDetails(run.id)">查看详情</button><button v-if="tasks[run.kind]" type="button" @click="reuseHistory(run)">复制参数</button></div>
+</li></ul>
+<div role="group" aria-label="运行历史分页">
+<button type="button" :disabled="historyPage.page<=1" @click="loadRunHistory(historyPage.page-1)">上一页</button>
+<span>第 {{historyPage.page}} / {{pageCount(historyPage)}} 页 · {{historyPage.total}} 条匹配</span>
+<button type="button" :disabled="historyPage.page>=pageCount(historyPage)" @click="loadRunHistory(historyPage.page+1)">下一页</button>
+</div></template></section>
+<section id="templates" v-show="view==='templates'"><span class="eyebrow">ANALYSIS LIBRARY</span><h2>通用分析模板</h2><p>从标准模板开始，微调后保存为自己的模板，不会改动标准模板。兼容的结果入库后自动生成报告。</p>
+<label class="preset">标准模板 <select v-model="standardCode" @change="applyStandard"><option value="">从空白开始</option><option v-for="item in standards" :key="item.code" :value="item.code">{{item.name}}</option></select></label>
+<p v-if="standard" class="hint">{{standard.description}}</p>
+<form class="template-grid" @submit.prevent="saveTemplate">
+<label>模板名称 <input v-model.trim="templateForm.name" placeholder="例如 容量情景对照"></label>
+<label>取列示例实验 <select v-model="templateForm.resultId" @change="loadTemplateTables"><option value="">仅保存模板，不立即分析</option><option v-for="r in analysisResults" :key="r.id" :value="r.id">{{analysisResultLabel(r)}}</option></select></label>
+<label>数据表 <input v-model.trim="templateForm.table" list="template-tables" required @change="loadTemplateColumns" placeholder="如 weekly_metrics"></label>
+<datalist id="template-tables"><option v-for="table in templateTables" :value="table"></option></datalist>
+<label>分组列 <input v-model.trim="templateForm.groupBy" list="template-columns" placeholder="如 model" required></label>
+<label>配对列（可选，用 + 连接） <input v-model.trim="templateForm.pairBy" list="template-columns" placeholder="如 start+seed"></label>
+<label>基线组取值 <input v-model.trim="templateForm.baseline" list="template-columns" placeholder="如 baseline"></label>
+<label>权重列（可选） <input v-model.trim="templateForm.weight" list="template-columns" placeholder="如 demand，按需求加权"></label>
+<label>指标行 <textarea v-model="templateForm.metrics" rows="4" required></textarea> <button type="button" @click="fillTemplateMetrics">按列自动填入</button></label>
+<label>绝对容差 <input type="number" min="0" step="any" v-model="templateForm.absoluteTolerance"></label>
+<label>相对容差（比例） <input type="number" min="0" step="any" v-model="templateForm.relativeTolerance" placeholder="0.01 表示 1%"></label>
+<datalist id="template-columns"><option v-for="column in templateColumns" :value="column"></option></datalist>
+<button class="primary" :disabled="templateBusy || !templateForm.table || !templateForm.groupBy || !templateForm.metrics">{{templateBusy?'保存中…':templateForm.resultId?'保存并分析示例实验':'保存自定义模板'}}</button></form>
+<p v-if="analysisError" class="error" role="alert">{{analysisError}}</p>
+<p v-if="templateMessage">{{templateMessage}}</p>
+<div v-if="templates.length"><label>已保存的模板 <select v-model="templateId"><option value="">请选择模板</option><option v-for="template in templates" :key="template.id" :value="template.id">{{template.name}} · {{template.runs}} 次运行{{template.failed ? ` · ${template.failed} 次失败` : ''}}</option></select></label><button type="button" :disabled="!savedTemplate" @click="runTemplate(savedTemplate)">用「结果分析」中选中的实验重跑</button></div></section>
+<section id="reports" v-show="view==='reports'"><header class="page-heading"><span class="eyebrow">RESULT ANALYSIS</span><h2>结果分析</h2><p>读取已入库的结果，无须重训。选填对照实验可按周和种子配对。</p></header>
+<button type="button" @click="loadAnalysisResults">刷新已入库实验</button>
+<form @submit.prevent="runAnalysis">
+<label>本次实验 <select v-model="analysisForm.resultId" @change="analysisForm.baselineId=''" required><option value="">请选择</option><option v-for="r in analysisResults" :key="r.id" :value="r.id">{{analysisResultLabel(r)}}</option></select></label>
+<label>对照实验 <select v-model="analysisForm.baselineId"><option value="">使用本次结果内的默认对照</option><option v-for="r in baselineOptions" :key="r.id" :value="r.id">{{analysisResultLabel(r)}}</option></select><small>{{baselineOptions.length ? '按相同评估起点、数据划分和随机种子对齐。同类运行使用不同需求数据时，报告会标明跨数据版本。' : '暂无同类运行可选，可生成本次实验的报告。'}}</small></label>
+<details><summary>指定模型（可选）</summary><label>候选模型名 <input v-model.trim="analysisForm.candidateModel" placeholder="如 graph_gru"></label><label>对照模型名 <input v-model.trim="analysisForm.baselineModel" placeholder="留空使用默认值"></label></details>
+<button :disabled="analysisBusy || !analysisForm.resultId">{{analysisBusy?'正在分析…':'生成分析报告'}}</button></form>
+<p v-if="analysisError" class="error">{{analysisError}}</p>
+<div v-if="analysisReport"><ul><li v-for="note in analysisReport.notes">{{note}}</li></ul>
+<p v-if="analysisReport.summary.length || analysisReport.details.length"><a v-if="analysisReport.summary.length" :href="`/api/result-analysis/${analysisReport.id}/summary.csv`">下载汇总 CSV</a><span v-if="analysisReport.summary.length && analysisReport.details.length"> · </span><a v-if="analysisReport.details.length" :href="`/api/result-analysis/${analysisReport.id}/details.csv`">下载明细 CSV</a></p>
+<div style="overflow-x:auto"><table v-if="analysisColumns.length"><thead><tr><th v-for="key in analysisColumns">{{analysisLabels[key]||key}}</th></tr></thead><tbody><tr v-for="row in analysisReport.summary"><td v-for="key in analysisColumns">{{analysisCell(row[key])}}</td></tr></tbody></table></div></div>
+<section class="stage-panel" aria-labelledby="observed-siting-title">
+<div class="stage-summary"><div><h3 id="observed-siting-title">六周历史布局回放（条件性比较）</h3><p>读取冻结归档，比较图-GRU 与 60% 同小时 WMA 主融合在六个历史周按同一预算上限生成的布局，并用同期发布需求评价。</p></div><button type="button" :disabled="observedSitingBusy" @click="loadObservedSiting">{{observedSitingBusy ? '正在读取…' : '读取归档结果'}}</button></div>
+<p v-if="observedSitingError" class="error" role="alert">{{observedSitingError}}</p>
+<template v-if="observedSiting">
+<ul class="result-notes"><li>{{observedSiting.scope}}</li><li>来源归档：<code>{{observedSiting.source}}</code></li></ul>
+<div class="run-result-table" tabindex="0" role="region" aria-label="六周回放结果"><table>
+<thead><tr><th scope="col">起始周</th><th scope="col">图-GRU 模拟覆盖率</th><th scope="col">主融合模拟覆盖率</th><th scope="col">图-GRU 模型成本（万元）</th><th scope="col">主融合模型成本（万元）</th></tr></thead>
+<tbody><tr v-for="week in observedSiting.weeks" :key="week.start"><th scope="row">{{week.start}}</th>
+<td>{{percent(week.baselineCoverage)}}</td><td>{{percent(week.fusionCoverage)}}</td>
+<td>{{money(week.baselineCost)}}</td><td>{{money(week.fusionCost)}}</td></tr></tbody>
+<tfoot><tr><th scope="row">六周等权平均</th><td>{{percent(observedSiting.summary.baselineCoverage)}}</td><td>{{percent(observedSiting.summary.fusionCoverage)}}</td>
+<td>{{money(observedSiting.summary.baselineCost)}}</td><td>{{money(observedSiting.summary.fusionCost)}}</td></tr></tfoot>
+</table></div>
+<ul class="result-notes"><li>覆盖率变化 {{points(observedSiting.summary.coverageDeltaPp)}} 个百分点，模型成本变化 {{points(observedSiting.summary.costDelta)}} 万元；{{observedSiting.summary.decreased}} 周覆盖率下降，{{observedSiting.summary.increased}} 周上升。</li></ul>
+</template>
+</section></section>
+<section id="imported-history" v-show="view==='imported-history'"><header class="page-heading"><span class="eyebrow">IMPORTED ARCHIVE</span><h2>已导入的历史数据</h2><p>查看已入库的小时数据集和历史实验清单，按需追溯原始结果。</p></header><div class="history-controls">
+<label>小时数据集（{{history.datasets.length}} 项） <select v-model="datasetId" :disabled="!history.datasets.length"><option value="">{{history.datasets.length ? '请选择数据集' : '暂无数据集'}}</option><option v-for="dataset in history.datasets" :key="dataset.id" :value="dataset.id">{{dataset.label}} · {{dateLabel(dataset.imported_at)}}</option></select></label>
+<label>历史实验清单（{{history.archives.length}} 项） <select v-model="archivePath" :disabled="!history.archives.length"><option value="">{{history.archives.length ? '请选择历史实验' : '暂无历史实验'}}</option><option v-for="archive in history.archives" :key="archive.relative_path" :value="archive.relative_path">{{archiveLabel(archive)}}</option></select></label>
+<div class="history-actions"><button type="button" @click="loadHistory">刷新导入记录</button></div></div><p v-if="archivePath" class="file-path">清单路径 · {{archivePath}}</p></section>
+</main>
+<dialog id="run-details" ref="detailsDialog" aria-labelledby="run-details-title">
+<div class="dialog-header"><h2 id="run-details-title">运行详情</h2><form method="dialog"><button type="submit" autofocus>关闭</button></form></div>
+<p v-if="detailsError" class="error" role="alert">{{detailsError}}</p>
+<p v-if="!selected && !detailsError" role="status">正在加载运行详情…</p>
+<template v-if="selected"><header class="details-summary"><div><p class="details-kicker">{{runTitle(selected)}}</p><p class="file-path">结果目录 · {{selected.result_dir}}</p><p v-if="selectedBatch">所属批次 · {{batchLabel(selectedBatch)}}</p></div><span class="run-status" :data-status="selected.status">{{statusLabel(selected.status)}}</span></header>
+<div v-if="['QUEUED','RUNNING'].includes(selected.status) || canRetry || nextKind" class="next-action">
+<template v-if="['QUEUED','RUNNING'].includes(selected.status)"><strong>任务执行中</strong><p>可以取消任务，已写入的日志和产物会保留。</p><button type="button" class="primary" :disabled="actionBusy" @click="changeRun('cancel')">取消任务</button></template>
+<template v-else-if="canRetry"><strong>任务未完成</strong><p>按原配置新建运行，保留旧任务、日志和批次。</p><button type="button" class="primary" :disabled="actionBusy" @click="changeRun('retry')">按原配置重试</button></template>
+<template v-else-if="nextKind"><strong>可继续下一步</strong><p>系统将本次运行预填为上游，检查参数后再提交。</p><button type="button" class="primary" :disabled="busy" @click="prepareNext">下一步：{{kindLabel(nextKind)}}</button></template>
+</div>
+<section v-if="runResultLoading || runResult" class="run-result-panel" aria-labelledby="run-result-title">
+<h3 id="run-result-title">最终结果</h3>
+<p v-if="runResultLoading" role="status">正在读取最终结果…</p>
+<template v-else>
+<p v-for="(reason,index) in runResult.errors" :key="index" class="error" role="alert">{{reason}}</p>
+<ul v-if="runResult.notes && runResult.notes.length" class="result-notes"><li v-for="(note,index) in runResult.notes" :key="index">{{note}}</li></ul>
+<p v-if="Object.keys(runResult.context).length" class="run-meta"><span v-for="(value,key) in runResult.context" :key="key" class="result-context">{{resultColumn(key)}} {{resultValue(value,key)}}</span></p>
+<div v-if="runResult.rows.length && runResult.metrics.length" class="run-result-table" tabindex="0" role="region" aria-label="最终指标">
+<table v-if="selected.kind==='siting'"><thead><tr><th scope="col">指标</th><th v-for="(row,index) in runResult.rows" :key="index" scope="col">{{resultValue(row.run,'run')}}</th></tr></thead>
+<tbody><tr v-for="metric in runResult.metrics" :key="metric"><th scope="row">{{resultColumn(metric)}}</th><td v-for="(row,index) in runResult.rows" :key="index">{{resultValue(row[metric],metric)}}</td></tr></tbody></table>
+<table v-else><thead><tr><th v-for="column in [...runResult.keys,...runResult.metrics]" :key="column" scope="col">{{resultColumn(column)}}</th></tr></thead>
+<tbody><tr v-for="(row,index) in runResult.rows" :key="index"><td v-for="column in [...runResult.keys,...runResult.metrics]" :key="column">{{resultValue(row[column],column)}}</td></tr></tbody></table>
+</div>
+<p v-else-if="!runResult.files.length">此运行没有可预览的最终结果。</p>
+<ul v-if="runResult.files.length" class="run-result-files"><li v-for="file in runResult.files" :key="file"><a :href="artifactUrl(selected.id,file)">{{fileLabel(file)}}</a></li></ul>
+</template>
+</section>
+<details v-if="canCompareRun" class="run-result-panel details-meta" @toggle="$event.target.open && !peerPage && !peerLoading && loadPeers()">
+<summary>对比同类型运行</summary>
+<p v-if="peerLoading" role="status">正在读取同类运行…</p>
+<p v-if="peerError" class="error" role="alert">{{peerError}} <button type="button" @click="loadPeers(peerPage?.page)">重试</button></p>
+<template v-if="peerPage">
+<label v-if="peerOptions.length || peerRun">对照运行 <select v-model="peerId" :disabled="peerLoading" @change="selectPeer"><option value="">请选择</option><option v-if="peerRun && !peerOptions.some(row=>row.id===peerRun.id)" :value="peerRun.id">{{runLabel(peerRun)}}</option><option v-for="row in peerOptions" :key="row.id" :value="row.id">{{runLabel(row)}}</option></select></label>
+<p v-else-if="peerPage.total<=1">没有另一条同类型的已完成运行。</p>
+<div v-if="pageCount(peerPage)>1" class="row-actions"><button type="button" :disabled="peerLoading || peerPage.page<=1" @click="loadPeers(peerPage.page-1)">上一页</button><span>{{peerPage.page}} / {{pageCount(peerPage)}}</span><button type="button" :disabled="peerLoading || peerPage.page>=pageCount(peerPage)" @click="loadPeers(peerPage.page+1)">下一页</button></div>
+</template>
+<p v-if="comparisonLoading" role="status">正在读取对照结果…</p>
+<p v-if="comparisonError" class="error" role="alert">{{comparisonError}} <button type="button" @click="selectPeer">重试</button></p>
+<template v-if="peerRun">
+<h4>运行参数</h4>
+<div v-if="comparisonParameters.length" class="run-result-table" tabindex="0" role="region" aria-label="运行参数对比"><table><thead><tr><th scope="col">参数或评估范围</th><th scope="col">本次 · {{selected.id.slice(0,8)}}</th><th scope="col">对照 · {{peerRun.id.slice(0,8)}}</th></tr></thead><tbody>
+<tr v-for="(row,index) in comparisonParameters" :key="index" :class="{'run-result-changed':row.changed}"><th scope="row">{{row.label}} <small v-if="row.changed">有差异</small></th><td>{{row.current}}</td><td>{{row.baseline}}</td></tr></tbody></table></div>
+<p v-else>这两次运行没有保存可对比的参数。</p>
+<h4>最终指标</h4>
+<ul v-if="comparisonNotes.length" class="result-notes"><li v-for="(note,index) in comparisonNotes" :key="index">{{note}}</li></ul>
+<p v-for="(reason,index) in peerResult.errors" :key="index" class="error">对照运行 · {{reason}}</p>
+<div v-if="comparisonResults.length" class="run-result-table" tabindex="0" role="region" aria-label="最终指标对比"><table><thead><tr><th scope="col">评估项</th><th scope="col">指标</th><th scope="col">本次 · {{selected.id.slice(0,8)}}</th><th scope="col">对照 · {{peerRun.id.slice(0,8)}}</th></tr></thead><tbody>
+<tr v-for="(row,index) in comparisonResults" :key="index" :class="{'run-result-changed':row.changed}"><th scope="row">{{row.label}}</th><td>{{row.metric}}</td><td>{{row.current}}</td><td>{{row.baseline}}</td></tr></tbody></table></div>
+<p v-else>这两次运行没有可预览的最终指标。</p>
+<ul v-if="peerResult.files.length" class="run-result-files"><li v-for="file in peerResult.files" :key="file"><a :href="artifactUrl(peerRun.id,file)">对照 · {{fileLabel(file)}}</a></li></ul>
+</template>
+</details>
+<details class="details-links" open><summary>关联与追溯（{{[selectedVersion,selected.parent_id,retryOf,selectedCapacity].filter(Boolean).length + upstreamFingerprints.length + selectedUpstream.length + downstream.length}}）</summary>
+<p v-if="selectedVersion">数据版本 <button type="button" @click="inspectVersion(selectedVersion,true)">查看 {{selectedVersion.slice(0,8)}} 的质量报告</button></p>
+<p v-if="selected.parent_id">上游运行 <button type="button" @click="openDetails(selected.parent_id)">查看 {{selected.parent_id.slice(0,8)}}</button></p>
+<p v-if="retryOf">重试来源 <button type="button" @click="openDetails(retryOf)">{{retryOf.slice(0,8)}}</button></p>
+<p v-if="selectedCapacity">容量来源 · P{{selectedCapacity.percentile}} · {{selectedCapacity.dailyKwh.toFixed(2)}} kWh/桩·日 <button type="button" @click="openDetails(selectedCapacity.runId)">查看容量分析</button></p>
+<details v-if="upstreamFingerprints.length"><summary>上游文件指纹（SHA-256）</summary><ul><li v-for="[path, hash] in upstreamFingerprints" :key="path" class="file-path">{{path}}<br><code>{{hash}}</code></li></ul></details>
+<details v-if="selectedUpstream.length && !upstreamFingerprints.length"><summary>上游产物路径</summary><ul><li v-for="path in selectedUpstream" :key="path" class="file-path">{{path}}</li></ul></details>
+<details v-if="downstream.length"><summary>直接下游运行（{{downstream.length}}）</summary><ul><li v-for="run in downstream" :key="run.id"><button type="button" @click="openDetails(run.id)">{{runLabel(run)}}</button></li></ul></details>
+</details>
+<details class="details-meta"><summary>运行参数与产物（{{files.length}} 个产物）</summary>
+<button v-if="selected.status==='SUCCEEDED' && files.includes('artifacts/tuning_report.json')" type="button" :disabled="busy" @click="continueTuning(selected)">用胜出配置继续自动调参</button>
+<p v-if="selected.error_message" class="error">{{selected.error_message}}</p>
+<details v-if="detailParameters.length"><summary>运行参数</summary><dl><template v-for="([label,value],index) in detailParameters" :key="index"><dt>{{label}}</dt><dd>{{value}}</dd></template></dl></details>
+<div v-if="files.length" class="artifact-controls"><label>运行产物 <select v-model="selectedFile"><option value="">请选择文件</option><option v-for="file in files" :key="file" :value="file">{{fileLabel(file)}}</option></select></label><a v-if="selectedFile" :href="`/api/runs/${selected.id}/file?name=${encodeURIComponent(selectedFile)}`">下载文件</a></div>
+</details>
+<div v-if="thesisPreview || thesisAdoption" class="acceptance-controls">
+<h3>{{thesisAdoption ? '主稿回滚' : '图表审核'}}</h3>
+<p v-if="thesisPreview"><a :href="`/api/runs/${selected.id}/file?name=artifacts%2Fthesis-delivery-preview.pdf`">打开交付预览 PDF</a> · <a :href="`/api/runs/${selected.id}/file?name=artifacts%2Fthesis-delivery-source.json`">核对来源清单</a></p>
+<section v-if="thesisPreview" class="impact-checklist" aria-labelledby="impact-title">
+<h4 id="impact-title">稿件影响清单</h4>
+<p v-if="impactLoading" role="status">正在读取清单…</p>
+<p v-else-if="impactError" class="error" role="alert">无法读取稿件影响清单：{{impactError}}</p>
+<p v-else-if="!impactChecklist">此预览没有稿件影响清单。请从原归档重新生成预览。</p>
+<template v-else>
+<p><strong>{{impactChecklist.status}}</strong> · {{impactChecklist.note}}</p>
+<p class="run-meta">对照基线：<code>{{impactChecklist.baseline.path}}</code> · SHA-256 {{impactChecklist.baseline.sha256.slice(0,12)}}… · <a :href="`/api/runs/${selected.id}/file?name=artifacts%2Fthesis-impact.json`">下载清单 JSON</a></p>
+<div v-if="impactChecklist.rows.length" class="impact-table-wrap"><table><caption>现稿与候选预览对照</caption><thead><tr><th scope="col">检查项</th><th scope="col">现稿</th><th scope="col">候选</th><th scope="col">状态</th></tr></thead><tbody><tr v-for="row in impactChecklist.rows" :key="row.name"><th scope="row">{{row.name}}</th><td>{{row.before}}</td><td>{{row.after}}</td><td>{{row.changed ? '有变化' : '一致'}}</td></tr></tbody></table></div>
+<h5>正文复核位置（生成预览时的行号）</h5>
+<ul v-if="impactChecklist.locations.length"><li v-for="item in impactChecklist.locations" :key="`${item.path}:${item.line}`"><strong>{{item.action}} · {{item.reason}}</strong><br><code>{{item.path}}:{{item.line}}</code><p>{{item.excerpt}}</p></li></ul>
+<p v-else>未匹配到登记的段落或直接引用，请人工检查摘要、正文和结论。</p>
+<p class="scope-note">{{impactChecklist.scope}}</p>
+</template>
+</section>
+<p v-else>仅当主稿文件仍与本次纳入版本一致时，才可恢复纳入前的备份。</p>
+<form @submit.prevent="changeThesis">
+<label>{{thesisAdoption ? '操作人' : '审核人'}} <input v-model.trim="reviewName" maxlength="100" required :disabled="acceptanceBusy"></label>
+<label>{{thesisAdoption ? '回滚原因' : '审核说明'}} <textarea v-model.trim="reviewNotes" maxlength="2000" rows="3" required :disabled="acceptanceBusy"></textarea></label>
+<button :disabled="acceptanceBusy || !reviewName || !reviewNotes">{{thesisAdoption ? '回滚主稿' : '审核通过并纳入主稿'}}</button>
+</form>
+<p v-if="acceptanceError" class="error" role="alert">{{acceptanceError}}</p>
+</div>
+<div v-else-if="selected.status==='SUCCEEDED' && acceptance" class="acceptance-controls">
+<h3 id="run-archive-title" tabindex="-1">{{acceptance.accepted ? '实验已验收归档' : '归档本次实验'}}</h3>
+<template v-if="acceptance.accepted">
+<a :href="`/api/runs/${selected.id}/acceptance/archive`">下载归档 ZIP</a>
+<details class="archive-record"><summary>查看验收记录和校验指纹</summary>
+<p>{{acceptance.reviewer}} · {{dateLabel(acceptance.created_at)}} · {{acceptance.artifact_count}} 个产物</p>
+<p>{{acceptance.notes}}</p>
+<p class="file-path">归档 SHA-256 <code>{{acceptance.archive_sha256}}</code></p>
+</details>
+<div v-if="acceptance.deliveryItems?.length">
+<h4>将本次结果用于论文</h4>
+<p>从本次归档生成独立的图表预览。预览生成后，可在预览详情审核并纳入主稿。</p>
+<button v-for="item in acceptance.deliveryItems" :key="item.label" type="button" :disabled="acceptanceBusy" @click="submitDelivery(item.label)">生成论文预览 · {{item.title}}</button>
+</div>
+</template>
+<form v-else @submit.prevent="acceptRun">
+<p>将本次运行已有的文件、运行参数、验收记录和文件指纹保存为 ZIP。已有入库结果时，归档会附上默认分析报告。</p>
+<label>验收人 <input v-model.trim="reviewName" maxlength="100" required :disabled="acceptanceBusy"></label>
+<label>验收说明 <textarea v-model.trim="reviewNotes" maxlength="2000" rows="3" required :disabled="acceptanceBusy" placeholder="记录验收依据、结论与适用范围"></textarea></label>
+<button :disabled="acceptanceBusy || !reviewName || !reviewNotes">{{acceptanceBusy ? '正在归档…' : '验收并归档'}}</button>
+</form>
+<p v-if="acceptanceError" class="error" role="alert">{{acceptanceError}}</p>
+</div>
+<h3>运行日志</h3><pre>{{log || '暂无运行日志'}}</pre></template></dialog></div>
+<script src="vue.js"></script><script src="run-results.js"></script><script src="app.js"></script></html>

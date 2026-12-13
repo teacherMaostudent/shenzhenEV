@@ -1,0 +1,1 @@
+raise SystemExit('Historical one-time revision. Use the current manuscript configured in project-paths.json. Original: archive/legacy-chapters-2026-12-10/scripts/thesis/revisions/assemble_full_main_case.py')
