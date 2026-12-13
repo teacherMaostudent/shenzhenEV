@@ -14,7 +14,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root))
     if kind == 'graph-gru' and values.get('autoTune'):
-        from workbench.python.tune_graph_gru import tune
+        from scripts.forecasting.tune_graph_gru import tune
         tune(Path(__file__).resolve(), data, directory, values)
         return
     if kind in ('graph-gru', 'graph-gru-validation'):
@@ -66,28 +66,6 @@ def main():
             args += ['--manual-percent', str(values['manualPercent'])]
         if values.get('ensembleMode') == 1:
             args += ['--ensemble-weights', *(str(values[k]) for k in ('ensembleFirst', 'ensembleSecond', 'ensembleThird'))]
-    elif kind == 'capacity':
-        from scripts.data import derive_pile_throughput as task
-        args = ['--raw', str(data), '--output', str(out), '--min-days', str(values['minDays']),
-                '--min-piles', str(values['minPiles']), '--percentiles', *(str(values[k]) for k in ('low', 'mid', 'high'))]
-    elif kind == 'spatial':
-        from scripts.siting import validate_spatial_baselines as task
-        keys = {'sites': 'sites', 'radiusM': 'radius-m', 'historyWeeks': 'history-weeks', 'coveragePercent': 'coverage-percent',
-                'population': 'population', 'generations': 'generations', 'seed': 'seed', 'seedCount': 'seed-count'}
-        args = ['--data-dir', str(data), '--output', str(out)]
-        for key, flag in keys.items():
-            args += ['--' + flag, str(values[key])]
-    elif kind == 'siting':
-        from scripts.siting import rerun_phase_wma_siting as task
-        config = directory / 'siting-config.json'
-        siting_config = dict(values)
-        if 'capacityInput' in parameters:
-            siting_config['capacityInput'] = parameters['capacityInput']
-        config.write_text(json.dumps(siting_config, indent=2), encoding='utf8')
-        paths = json.loads((root / 'project-paths.json').read_text(encoding='utf-8-sig'))
-        args = ['--scenario-config', str(config), '--source', str((root / paths['solverSource']).resolve()),
-                '--archive', str((root / paths['fullSystemArchive']).resolve()), '--data', str(data),
-                '--forecast', parent[0], '--out', str(out)]
     else:
         raise ValueError('Unknown experiment type')
     sys.argv = [task.__file__, *args]

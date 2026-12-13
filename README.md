@@ -1,21 +1,28 @@
-# ShenzhenEV：充电需求预测与站点布局
+# ShenzhenEV 模型训练
 
-本仓库包含深圳 UrbanEV 案例的研究原型、论文实验脚本和本地实验工作台的源码。沿用项目原有的两级目录，使脚本与原型之间的相对路径仍然有效。
+本仓库只发布 UrbanEV 深圳案例的需求预测训练代码，以及训练所需的数据读取、调参、校准和评估工具。
 
-| 层 | 路径 | 用途 |
-| --- | --- | --- |
-| 研究核心 | `src/urbanev_stwma/` | 数据加载、轻量预测原型、候选生成、选址优化、TOPSIS、持久化 |
-| 原型入口与测试 | `run_*.py`、`tests/` | 命令行、合成案例和回归测试 |
-| 论文实验 | `MEM论文写作/scripts/` | 数据校验、PyTorch 图-GRU、同小时 WMA、选址、复算、图件与 LaTeX 工具 |
-| 工作台后端 | `MEM论文写作/workbench/src/` | Spring Boot API、MySQL 表结构和任务管理 |
-| 工作台前端与适配层 | `MEM论文写作/workbench/ui/`、`MEM论文写作/workbench/python/` | Vue 源码、训练与清洗适配器 |
+| 路径 | 内容 |
+| --- | --- |
+| `MEM论文写作/scripts/forecasting/` | PyTorch 图-GRU 训练、同小时 WMA 校准、预测发布、误差复核和历史训练对照 |
+| `src/urbanev_stwma/` | 历史基线所需的数据读取、空间特征和轻量预测器 |
+| `requirements.txt` | Python 依赖 |
 
-## 开始使用
+## 运行主实验
 
-- **原型**：在仓库根目录用 Python 3.10+ 执行 `python -m pip install -e .`，然后执行 `python -m unittest discover -s tests`。`python run_demo.py --help` 查看演示入口。
-- **研究脚本**：在 `MEM论文写作/` 查看 `scripts/README.md`。主模型训练可用 `python scripts/forecasting/train_direct_fusion.py --help` 查看参数，需要 PyTorch、NumPy、pandas；规划回放另用 SciPy。旧版规则型轻量预测器不使用 PyTorch。保留的少数历史脚本默认从仓库根目录的 `data/UrbanEVDataset` 找数据，建议从仓库根目录调用这些脚本。
-- **工作台**：需要 JDK 17、Maven、Node/npm、MySQL 8 和 Python。在 `MEM论文写作/workbench/` 依次运行 `npm ci`、`npm run build` 和 `mvn package`。默认数据库为 `mem_workbench`，密码由启动脚本提示或经 `WORKBENCH_DB_PASSWORD` 注入。Windows 启动入口为 `start.ps1`；训练和清洗前请在 `MEM论文写作/project-paths.json` 配置 Python 解释器及所需本地路径。Spark 清洗另需 PySpark。
+使用 Python 3.10+。以下为 PowerShell 示例，从仓库根目录运行。`$Data` 指向 UrbanEV 发布的分区数据目录；其中应含 `charge_1hour/volume.csv`、`adj.csv`、`distance.csv`。主脚本针对发布数据的 4344 小时、275 分区设计。
 
-## 不入库的材料
+```powershell
+python -m pip install -r requirements.txt
+$Data = 'data/UrbanEVDataset/20220901-20230228_zone-cleaned-aggregated'
+$Scripts = 'MEM论文写作/scripts/forecasting'
+python "$Scripts/train_direct_fusion.py" --data "$Data" --out runs/graph-gru --threads 4
+python "$Scripts/calibrate_phase_wma.py" --volume "$Data/charge_1hour/volume.csv" --neural-run runs/graph-gru --out runs/phase-wma
+python "$Scripts/report_direct_fusion.py" runs/graph-gru
+```
 
-UrbanEV 原始数据、POI 缓存、冻结实验输出和模型权重、数据库及密码、私人文献库、正式论文书稿和答辩成品均未随源码分发。历史回放需要另行取得对应归档并接回 `project-paths.json`；LaTeX 编译工具需要另行提供稿件目录、模板素材和 XeLaTeX/Biber。仅克隆本仓库不能复现已冻结的历史论文产物。
+训练和校准请使用尚不存在的输出目录。`--smoke` 仅用于检查训练流程，不能用该输出校准 WMA。历史训练和基线入口从仓库根目录运行，默认读取 `data/UrbanEVDataset`。
+
+`run_training.py` 保留了从 JSON 运行训练和自动调参的入口，不依赖 Web 工作台。例如 `python "$Scripts/run_training.py" graph-gru "$Data" runs/configured-training`。运行前在该任务目录放置 `parameters.json`，最小示例：`{"values":{"hidden":16,"batch":8,"epochs":16,"stride":12,"threads":4,"smoke":0}}`。输出写入任务目录的 `artifacts/`；启用自动调参时还需提供 `autoTune`、`autoTrials`、`autoPeakTolerance` 和 `seedCount`。
+
+本仓库不分发 UrbanEV 数据、模型权重和运行结果，也不包含选址优化、Web 工作台、数据库、论文或答辩工程。

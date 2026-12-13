@@ -1,1 +1,0 @@
-"""Thesis defense material generators."""
